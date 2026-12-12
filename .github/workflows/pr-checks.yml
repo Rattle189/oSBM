@@ -67,3 +67,16 @@ jobs:
           name: pr-test-results
           path: build/linux-launcher-release/Testing/Temporary/LastTest.log
           if-no-files-found: warn
+
+  # Builds installable APKs for every push to a PR targeting main (the same
+  # Release universal build full-platform.yml makes on main). Skipped for PRs
+  # from forks, which can't read the signing keystore secret.
+  android:
+    name: Android APK
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: ./.github/workflows/android-manual.yml
+    with:
+      build_type: Release
+      arch: universal
+    secrets:
+      ANDROID_DEBUG_KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
