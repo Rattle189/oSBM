@@ -9,9 +9,13 @@ on:
       arch:
         type: string
         default: universal
+      throwaway_signing:
+        description: Sign with a freshly generated keystore instead of the release one (for experimental PR builds; these APKs can't install over release builds)
+        type: boolean
+        default: false
     secrets:
       ANDROID_DEBUG_KEYSTORE_B64:
-        required: true
+        required: false
   workflow_dispatch:
     inputs:
       build_type:
@@ -95,7 +99,18 @@ jobs:
       # keystore the published releases were signed with -- without this
       # every runner mints a fresh key and users hit
       # INSTALL_FAILED_UPDATE_INCOMPATIBLE on upgrade.
+      - name: Generate throwaway signing keystore
+        if: ${{ inputs.throwaway_signing }}
+        run: |
+          mkdir -p "${HOME}/.android"
+          keytool -genkeypair -v -keystore "${HOME}/.android/debug.keystore" -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          echo "::warning::Signed with a throwaway key; this APK cannot be installed over a release build."
+          echo "STAR_SIGNING_KEYSTORE=${HOME}/.android/debug.keystore" >> "${GITHUB_ENV}"
+
       - name: Restore release signing keystore
+        if: ${{ !inputs.throwaway_signing }}
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
           # Public cert fingerprint of the key every published release is

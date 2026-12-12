@@ -46,6 +46,14 @@ bool PlayerInventory::itemAllowedAsEquipment(ItemPtr const& item, EquipmentSlot 
 PlayerInventory::PlayerInventory() {
   auto config = Root::singleton().assets()->json("/player.config:inventory");
 
+  // Inventory spoofing (ported from xStarbound): when "inventorySpoofing" is enabled in the client
+  // configuration, the inventory and action bar layout sent over the network comes from
+  // "networkedItemBags" / "networkedCustomBarGroups" / "networkedCustomBarIndexes" in
+  // /player.config:inventory (vanilla-sized by default, see assets/osbm/player.config.patch) instead of
+  // the real, possibly mod-resized layout. This lets inventory and action bar mods be used on servers that
+  // don't run them. Falls back to the real layout for any key that is missing.
+  bool inventorySpoofing = Root::singleton().configuration()->get("inventorySpoofing").optBool().value(false);
+
   auto bags = config.get("itemBags");
   auto bagOrder = bags.toObject().keys().sorted([&bags](String const& a, String const& b) {
     return bags.get(a).getInt("priority", 0) < bags.get(b).getInt("priority", 0);
@@ -53,6 +61,16 @@ PlayerInventory::PlayerInventory() {
   for (auto name : bagOrder) {
     size_t size = bags.get(name).getUInt("size");
     m_bags[name] = make_shared<ItemBag>(size);
+  }
+
+  auto networkedBags = bags;
+  if (inventorySpoofing && config.get("networkedItemBags", Json()).isType(Json::Type::Object))
+    networkedBags = config.get("networkedItemBags");
+  auto networkedBagOrder = networkedBags.toObject().keys().sorted([&networkedBags](String const& a, String const& b) {
+    return networkedBags.get(a).getInt("priority", 0) < networkedBags.get(b).getInt("priority", 0);
+  });
+  for (auto name : networkedBagOrder) {
+    size_t size = networkedBags.get(name).getUInt("size");
     m_bagsNetState[name].resize(size);
   }
 
@@ -82,8 +100,15 @@ PlayerInventory::PlayerInventory() {
 
   addNetElement(&m_currenciesNetState);
 
+  size_t networkedCustomBarGroups = customBarGroups;
+  size_t networkedCustomBarIndexes = customBarIndexes;
+  if (inventorySpoofing) {
+    networkedCustomBarGroups = config.optUInt("networkedCustomBarGroups").value(customBarGroups);
+    networkedCustomBarIndexes = config.optUInt("networkedCustomBarIndexes").value(customBarIndexes);
+  }
+
   addNetElement(&m_customBarGroupNetState);
-  m_customBarNetState.resize(customBarGroups, customBarIndexes);
+  m_customBarNetState.resize(networkedCustomBarGroups, networkedCustomBarIndexes);
   m_customBarNetState.forEach([this](Array2S const&, NetElementData<CustomBarLink>& e) {
       addNetElement(&e);
     });
@@ -1133,8 +1158,10 @@ void PlayerInventory::netElementsNeedLoad(bool) {
       itemDatabase->loadItem(netState.get(), item);
   };
 
+  // The networked layout may differ from the real one (inventory spoofing, or mismatched inventory mods),
+  // so only fill slots that exist on both sides.
   auto deserializeItemList = [&](List<NetElementData<ItemDescriptor>>& netStatesList, List<ItemPtr>& itemList) {
-    for (size_t i = 0; i < netStatesList.size(); ++i)
+    for (size_t i = 0; i < netStatesList.size() && i < itemList.size(); ++i)
       deserializeItem(netStatesList[i], itemList[i]);
   };
 
@@ -1145,20 +1172,39 @@ void PlayerInventory::netElementsNeedLoad(bool) {
 
   deserializeItemMap(m_equipmentNetState, m_equipment);
 
-  for (auto bagType : m_bagsNetState.keys())
-    deserializeItemList(m_bagsNetState[bagType], m_bags[bagType]->items());
+  for (auto bagType : m_bagsNetState.keys()) {
+    if (auto bag = m_bags.ptr(bagType))
+      deserializeItemList(m_bagsNetState[bagType], (*bag)->items());
+  }
 
   deserializeItem(m_swapSlotNetState, m_swapSlot);
   deserializeItem(m_trashSlotNetState, m_trashSlot);
 
   m_currencies = m_currenciesNetState.get();
 
-  m_customBarGroup = m_customBarGroupNetState.get();
+  auto validateLink = [this](Maybe<InventorySlot> const& link) -> Maybe<InventorySlot> {
+    if (link && link->is<BagSlot>()) {
+      auto& slot = link->get<BagSlot>();
+      if (!m_bags.contains(slot.first) || size_t(slot.second) >= m_bags[slot.first]->size())
+        return {};
+    }
+    return link;
+  };
+
+  if (m_customBar.size(0) > 0)
+    m_customBarGroup = std::min<size_t>(m_customBarGroupNetState.get(), m_customBar.size(0) - 1);
   m_customBarNetState.forEach([&](auto const& index, auto& ns) {
-      m_customBar.at(index) = ns.get();
+      if (index[0] < m_customBar.size(0) && index[1] < m_customBar.size(1)) {
+        auto link = ns.get();
+        m_customBar.at(index) = CustomBarLink{validateLink(link.first), validateLink(link.second)};
+      }
     });
 
   m_selectedActionBar = m_selectedActionBarNetState.get();
+  if (auto index = m_selectedActionBar.ptr<CustomBarIndex>()) {
+    if (*index >= m_customBar.size(1))
+      m_selectedActionBar = SelectedActionBarLocation();
+  }
 
   deserializeItemMap(m_essentialNetState, m_essential);
 
@@ -1172,9 +1218,15 @@ void PlayerInventory::netElementsNeedStore() {
     netState.set(itemSafeDescriptor(item));
   };
 
+  // If the real bag is smaller than the networked one, the extra networked slots look empty; if it is
+  // larger, the extra real slots are simply not sent.
   auto serializeItemList = [&](List<NetElementData<ItemDescriptor>>& netStatesList, List<ItemPtr>& itemList) {
-    for (size_t i = 0; i < netStatesList.size(); ++i)
-      serializeItem(netStatesList[i], itemList[i]);
+    for (size_t i = 0; i < netStatesList.size(); ++i) {
+      if (i < itemList.size())
+        serializeItem(netStatesList[i], itemList[i]);
+      else
+        netStatesList[i].set(ItemDescriptor());
+    }
   };
 
   auto serializeItemMap = [&](auto& netStatesMap, auto& itemMap) {
@@ -1184,20 +1236,55 @@ void PlayerInventory::netElementsNeedStore() {
 
   serializeItemMap(m_equipmentNetState, m_equipment);
 
-  for (auto bagType : m_bagsNetState.keys())
-    serializeItemList(m_bagsNetState[bagType], m_bags[bagType]->items());
+  for (auto bagType : m_bagsNetState.keys()) {
+    if (auto bag = m_bags.ptr(bagType)) {
+      serializeItemList(m_bagsNetState[bagType], (*bag)->items());
+    } else {
+      // Networked bag that doesn't exist in the real inventory: send it as empty.
+      for (auto& netState : m_bagsNetState[bagType])
+        netState.set(ItemDescriptor());
+    }
+  }
 
   serializeItem(m_swapSlotNetState, m_swapSlot);
   serializeItem(m_trashSlotNetState, m_trashSlot);
 
   m_currenciesNetState.set(m_currencies);
 
-  m_customBarGroupNetState.set(m_customBarGroup);
-  m_customBar.forEach([&](auto const& index, auto& cbl) {
-      m_customBarNetState.at(index).set(cbl);
+  // Only send action bar links to slots that exist in the networked layout. A link to a slot the
+  // receiving side can't see (e.g. a modded bag on a vanilla server) is sent as empty instead.
+  auto networkedLink = [this](Maybe<InventorySlot> const& link) -> Maybe<InventorySlot> {
+    if (link && link->is<BagSlot>()) {
+      auto& slot = link->get<BagSlot>();
+      auto netBag = m_bagsNetState.ptr(slot.first);
+      if (!netBag || size_t(slot.second) >= netBag->size())
+        return {};
+    }
+    return link;
+  };
+
+  size_t networkedGroups = m_customBarNetState.size(0);
+  size_t networkedIndexes = m_customBarNetState.size(1);
+
+  if (networkedGroups > 0)
+    m_customBarGroupNetState.set(std::min<size_t>(m_customBarGroup, networkedGroups - 1));
+  m_customBarNetState.forEach([&](auto const& index, auto& ns) {
+      if (index[0] < m_customBar.size(0) && index[1] < m_customBar.size(1)) {
+        auto const& cbl = m_customBar.at(index);
+        ns.set(CustomBarLink{networkedLink(cbl.first), networkedLink(cbl.second)});
+      } else {
+        ns.set(CustomBarLink{});
+      }
     });
 
-  m_selectedActionBarNetState.set(m_selectedActionBar);
+  if (auto index = m_selectedActionBar.ptr<CustomBarIndex>()) {
+    if (networkedIndexes > 0 && *index >= networkedIndexes)
+      m_selectedActionBarNetState.set(SelectedActionBarLocation(CustomBarIndex(networkedIndexes - 1)));
+    else
+      m_selectedActionBarNetState.set(m_selectedActionBar);
+  } else {
+    m_selectedActionBarNetState.set(m_selectedActionBar);
+  }
 
   serializeItemMap(m_essentialNetState, m_essential);
 }

@@ -32,6 +32,7 @@ ClientCommandProcessor::ClientCommandProcessor(UniverseClientPtr universeClient,
     {"resetGravity", bind(&ClientCommandProcessor::resetGravity, this)},
     {"fixedCamera", bind(&ClientCommandProcessor::fixedCamera, this)},
     {"monochromeLighting", bind(&ClientCommandProcessor::monochromeLighting, this)},
+    {"inventorySpoofing", bind(&ClientCommandProcessor::inventorySpoofing, this, _1)},
     {"radioMessage", bind(&ClientCommandProcessor::radioMessage, this, _1)},
     {"clearRadioMessages", bind(&ClientCommandProcessor::clearRadioMessages, this)},
     {"clearCinematics", bind(&ClientCommandProcessor::clearCinematics, this)},
@@ -209,6 +210,25 @@ String ClientCommandProcessor::monochromeLighting() {
   bool monochrome = !Root::singleton().configuration()->get("monochromeLighting").toBool();
   Root::singleton().configuration()->set("monochromeLighting", monochrome);
   return strf("Monochrome lighting {}", monochrome ? "enabled" : "disabled");
+}
+
+String ClientCommandProcessor::inventorySpoofing(String const& argumentsString) {
+  auto arguments = m_parser.tokenizeToStringList(argumentsString);
+  auto configuration = Root::singleton().configuration();
+  bool current = configuration->get("inventorySpoofing").optBool().value(false);
+  bool enabled = !current;
+  if (!arguments.empty()) {
+    String arg = arguments.at(0).toLower();
+    if (arg == "on" || arg == "true" || arg == "1")
+      enabled = true;
+    else if (arg == "off" || arg == "false" || arg == "0")
+      enabled = false;
+    else
+      return "Usage: /inventorySpoofing [on|off]";
+  }
+  configuration->set("inventorySpoofing", enabled);
+  return strf("Inventory spoofing {}. Return to the title screen and reload your character for it to take effect.",
+    enabled ? "enabled" : "disabled");
 }
 
 String ClientCommandProcessor::radioMessage(String const& argumentsString) {

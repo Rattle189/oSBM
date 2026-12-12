@@ -67,3 +67,14 @@ jobs:
           name: pr-test-results
           path: build/linux-launcher-release/Testing/Temporary/LastTest.log
           if-no-files-found: warn
+
+  # Builds installable APKs for every push to a PR targeting main (Release,
+  # universal). Signed with a throwaway key, so these experimental APKs need
+  # no secrets but can't install over a release-signed oSBM.
+  android:
+    name: Android APK
+    uses: ./.github/workflows/android-manual.yml
+    with:
+      build_type: Release
+      arch: universal
+      throwaway_signing: true
