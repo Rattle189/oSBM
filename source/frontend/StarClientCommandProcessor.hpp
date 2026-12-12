@@ -37,6 +37,7 @@ private:
   String resetGravity();
   String fixedCamera();
   String monochromeLighting();
+  String inventorySpoofing(String const& argumentsString);
   String radioMessage(String const& argumentsString);
   String clearRadioMessages();
   String clearCinematics();

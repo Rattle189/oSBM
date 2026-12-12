@@ -115,6 +115,8 @@ R"JSON(
         "pickupToActionBar" : true
       },
 
+      "inventorySpoofing" : false,
+
       "discord" : {
         "activityDetails" : "<playerName> | <worldName>"
       }
